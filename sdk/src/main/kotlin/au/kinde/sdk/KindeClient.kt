@@ -144,10 +144,9 @@ class KindeClient private constructor(
     private val tokenNotifyLock = Any()
     // How deep in onNewToken callbacks this thread is: 0 outside them, 1 while listeners
     // hear a token from an ordinary refresh, 2 while they hear one that a callback's own
-    // API call refreshed, and so on. A refresh at depth MAX_ANNOUNCED_CALLBACK_DEPTH or
-    // deeper updates the session without being announced, so listeners still learn the
-    // token a callback's call refreshed, but a callback whose calls keep failing can't
-    // drive an endless refresh-and-notify loop.
+    // API call refreshed. At MAX_CALLBACK_DEPTH this thread doesn't refresh at all: every
+    // refresh is announced, so listeners never end on a replaced token, and a callback
+    // whose calls keep failing can't drive an endless refresh-and-notify loop.
     private val tokenCallbackDepth = ThreadLocal.withInitial { 0 }
     private class PendingToken(val token: String, val depth: Int)
     private val tokenNotifications = ArrayDeque<PendingToken>()
@@ -1211,6 +1210,12 @@ class KindeClient private constructor(
 
         val grantType = tokenRequest.grantType
 
+        // Too deep inside onNewToken callbacks to refresh again (see tokenCallbackDepth).
+        if (grantType == "refresh_token" && tokenCallbackDepth.get() >= MAX_CALLBACK_DEPTH) {
+            notifyException(TokenExpiredException)
+            return false
+        }
+
         // For refresh token requests, use synchronized block to prevent concurrent refreshes
         if (grantType == "refresh_token") {
             synchronized(refreshLock) {
@@ -1271,12 +1276,9 @@ class KindeClient private constructor(
                     lastTokenUpdateTime = System.currentTimeMillis()
 
                     // Every successful exchange or refresh changes the token apps use, so
-                    // listeners hear about it, unless it ran too deep inside onNewToken
-                    // callbacks (see tokenCallbackDepth). notifyListener only decides what
-                    // a failure does (see below).
-                    if (!state.accessToken.isNullOrEmpty() &&
-                        tokenCallbackDepth.get() < MAX_ANNOUNCED_CALLBACK_DEPTH
-                    ) {
+                    // listeners always hear about it. notifyListener only decides what a
+                    // failure does (see below).
+                    if (!state.accessToken.isNullOrEmpty()) {
                         shouldNotify = true
                         snapshotToken = state.accessToken.orEmpty()
                     }
@@ -1725,9 +1727,9 @@ class KindeClient private constructor(
         private const val TOKEN_URL = "https://%s/oauth2/token"
         private const val LOGOUT_URL = "https://%s/logout"
 
-        // A refresh made from listeners hearing an ordinary token (depth 1) is announced;
-        // one made from listeners hearing that announcement (depth 2) is not.
-        private const val MAX_ANNOUNCED_CALLBACK_DEPTH = 2
+        // Listeners hearing an ordinary token (depth 1) may refresh; listeners hearing the
+        // token that refresh brought (depth 2) may not.
+        private const val MAX_CALLBACK_DEPTH = 2
 
         private const val REGISTRATION_PAGE_PARAM_NAME = "start_page"
         private const val REGISTRATION_PAGE_PARAM_VALUE = "registration"
