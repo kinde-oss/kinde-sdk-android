@@ -1557,7 +1557,10 @@ class KindeClient private constructor(
     private fun setRevocationDomain(domain: String, pending: Boolean): Boolean {
         val domains = revocationDomainPrefs.getStringSet(REVOCATION_DOMAINS_KEY, emptySet()).orEmpty().toMutableSet()
         val changed = if (pending) domains.add(domain) else domains.remove(domain)
-        return !changed || revocationDomainPrefs.edit().putStringSet(REVOCATION_DOMAINS_KEY, domains).commit()
+        // A domain already listed is still written: after a failed write it stays in memory
+        // but isn't on disk, so the list in memory doesn't show that startup will find it.
+        if (!changed && !pending) return true
+        return revocationDomainPrefs.edit().putStringSet(REVOCATION_DOMAINS_KEY, domains).commit()
     }
 
     /**
