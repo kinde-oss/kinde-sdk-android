@@ -351,8 +351,24 @@ class KindeClient private constructor(
         failure?.let { throw it }
     }
 
+    /**
+     * Calls every attached listener. One that throws doesn't keep the event from the
+     * rest; the first failure is rethrown once all have been called.
+     */
+    private inline fun broadcast(event: (SDKListener) -> Unit) {
+        var failure: Throwable? = null
+        for (listener in LinkedHashSet(listeners)) {
+            try {
+                event(listener)
+            } catch (t: Throwable) {
+                failure?.addSuppressed(t) ?: run { failure = t }
+            }
+        }
+        failure?.let { throw it }
+    }
+
     private fun notifyNewToken(token: String, depth: Int = tokenCallbackDepth.get() + 1) {
-        inTokenCallbacks(depth) { LinkedHashSet(listeners).forEach { it.onNewToken(token) } }
+        inTokenCallbacks(depth) { broadcast { it.onNewToken(token) } }
     }
 
     private inline fun inTokenCallbacks(depth: Int, block: () -> Unit) {
@@ -366,18 +382,17 @@ class KindeClient private constructor(
     }
 
     private fun notifyLogout() {
-        LinkedHashSet(listeners).forEach { it.onLogout() }
+        broadcast { it.onLogout() }
     }
 
     private fun notifyException(exception: Exception) {
-        val snapshot = LinkedHashSet(listeners)
-        if (snapshot.isEmpty()) {
+        if (listeners.isEmpty()) {
             // Nothing attached (e.g. client warmed up from Application.onCreate);
             // surface the failure somewhere rather than dropping it silently.
             android.util.Log.w("KindeSDK", "No SDKListener attached; dropping exception", exception)
             return
         }
-        snapshot.forEach { it.onException(exception) }
+        broadcast { it.onException(exception) }
     }
 
     // Flow-level events (a cancelled or failed browser round-trip) go to the
