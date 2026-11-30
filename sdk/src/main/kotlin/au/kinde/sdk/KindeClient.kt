@@ -143,7 +143,7 @@ class KindeClient private constructor(
     // Pending revocations: every change to a store's list happens under
     // revocationLock (never during a network call), and one worker sends them.
     private val revocationLock = Any()
-    private val revocationJobs = LinkedHashMap<Store, TokenRepository>()
+    private val revocationJobs = LinkedHashSet<Store>()
     private var revocationWorkerRunning = false
     // Domains with pending revocations, kept in storage that startup always reads, so
     // a logout from a runtime domain is retried on the next launch even when the app
@@ -631,7 +631,6 @@ class KindeClient private constructor(
             state.refreshToken to (state.lastAuthorizationResponse?.request?.clientId
                 ?: runtimeClientId ?: configClientId)
         }
-        val repository = tokenRepository
         // Recorded before the session is deleted, so a revocation cut short by the
         // process ending is retried on the next launch.
         val recorded = !refreshToken.isNullOrEmpty() && try {
@@ -654,9 +653,9 @@ class KindeClient private constructor(
         // The end-session page ends the browser session only; revoke the refresh
         // token too so a copy of it can't mint new tokens after logout.
         if (recorded) {
-            revokePending(storeToClean, repository)
+            revokePending(storeToClean)
         } else if (!refreshToken.isNullOrEmpty()) {
-            thread { repository.revokeRefreshToken(refreshToken, clientId) }
+            thread { revocationRepository(storeToClean).revokeRefreshToken(refreshToken, clientId) }
         }
 
         notifyLogout()
@@ -1585,11 +1584,7 @@ class KindeClient private constructor(
                     }
                     null -> continue // unreadable: keep the record and its index entry
                 }
-                val repository = TokenRepository(
-                    ApiClient(HTTPS.format(domain)).createService(TokenApi::class.java),
-                    BuildConfig.SDK_VERSION
-                )
-                revokePending(domainStore, repository)
+                revokePending(domainStore)
             } catch (e: Exception) {
                 android.util.Log.e("KindeSDK", "Couldn't retry refresh token revocations for $domain", e)
             }
@@ -1628,9 +1623,9 @@ class KindeClient private constructor(
      * never skipped. A record is removed only once Kinde has answered for its token;
      * network failures and server errors keep it for the next launch.
      */
-    private fun revokePending(store: Store, repository: TokenRepository) {
+    private fun revokePending(store: Store) {
         synchronized(revocationLock) {
-            revocationJobs[store] = repository
+            revocationJobs += store
             if (revocationWorkerRunning) return
             revocationWorkerRunning = true
         }
@@ -1640,20 +1635,20 @@ class KindeClient private constructor(
             var released = false
             try {
                 while (true) {
-                    val (jobStore, jobRepository) = synchronized(revocationLock) {
-                        val next = revocationJobs.entries.firstOrNull()
+                    val jobStore = synchronized(revocationLock) {
+                        val next = revocationJobs.firstOrNull()
                         if (next == null) {
                             revocationWorkerRunning = false
                             released = true
                             return@thread
                         }
-                        revocationJobs.remove(next.key)
-                        next.key to next.value
+                        revocationJobs.remove(next)
+                        next
                     }
                     // Store reads and writes decrypt and encrypt, which can throw. One
                     // store failing must not stop the others or take the app down.
                     try {
-                        revokeAll(jobStore, jobRepository)
+                        revokeAll(jobStore, revocationRepository(jobStore))
                     } catch (e: Exception) {
                         android.util.Log.e("KindeSDK", "Refresh token revocation for ${jobStore.domain} failed; retrying on the next launch", e)
                     }
@@ -1664,6 +1659,16 @@ class KindeClient private constructor(
             }
         }
     }
+
+    /**
+     * Talks to the domain that issued [store]'s tokens, without a bearer token. The shared
+     * client adds whichever access token is set when a request goes out, so a revocation
+     * that had to wait could send the next login's token to the previous domain.
+     */
+    private fun revocationRepository(store: Store) = TokenRepository(
+        ApiClient(HTTPS.format(store.domain)).createService(TokenApi::class.java),
+        BuildConfig.SDK_VERSION
+    )
 
     private fun revokeAll(jobStore: Store, jobRepository: TokenRepository) {
         val records = synchronized(revocationLock) { pendingRevocations(jobStore) }
@@ -1692,7 +1697,7 @@ class KindeClient private constructor(
 
         // A logout whose revocation didn't get through: try again.
         if (hasPendingRevocations(storeForRequest) == true) {
-            revokePending(storeForRequest, tokenRepository)
+            revokePending(storeForRequest)
         }
 
         // Fetch and store keys for the domain if not already present
