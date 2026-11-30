@@ -1540,16 +1540,24 @@ class KindeClient private constructor(
         null
     }
 
-    private fun savePendingRevocations(store: Store, records: List<JSONObject>) {
-        store.savePendingRevocations(if (records.isEmpty()) null else JSONArray(records).toString())
-        setRevocationDomain(store.domain, pending = records.isNotEmpty())
-    }
-
-    private fun setRevocationDomain(domain: String, pending: Boolean) {
-        val domains = revocationDomainPrefs.getStringSet(REVOCATION_DOMAINS_KEY, emptySet()).orEmpty().toMutableSet()
-        if ((if (pending) domains.add(domain) else domains.remove(domain))) {
-            revocationDomainPrefs.edit().putStringSet(REVOCATION_DOMAINS_KEY, domains).commit()
+    /**
+     * Saves [records] and keeps the startup list in step. False when a write didn't reach
+     * storage. The domain is listed before its record is written, and unlisted only after
+     * the record is cleared: if the process ends in between, startup finds a listed domain
+     * without a record (and cleans it up), never a record it doesn't know to look for.
+     */
+    private fun savePendingRevocations(store: Store, records: List<JSONObject>): Boolean =
+        if (records.isEmpty()) {
+            store.savePendingRevocations(null) && setRevocationDomain(store.domain, pending = false)
+        } else {
+            setRevocationDomain(store.domain, pending = true) &&
+                store.savePendingRevocations(JSONArray(records).toString())
         }
+
+    private fun setRevocationDomain(domain: String, pending: Boolean): Boolean {
+        val domains = revocationDomainPrefs.getStringSet(REVOCATION_DOMAINS_KEY, emptySet()).orEmpty().toMutableSet()
+        val changed = if (pending) domains.add(domain) else domains.remove(domain)
+        return !changed || revocationDomainPrefs.edit().putStringSet(REVOCATION_DOMAINS_KEY, domains).commit()
     }
 
     /**
@@ -1585,6 +1593,7 @@ class KindeClient private constructor(
         }
     }
 
+    /** Throws when the revocation can't be recorded, so the caller doesn't count on a retry. */
     private fun addPendingRevocation(store: Store, token: String, clientId: String) {
         synchronized(revocationLock) {
             // A record that can't be read holds nothing that can still be sent, so it is
@@ -1594,14 +1603,19 @@ class KindeClient private constructor(
             }
             if (records.none { it.optString(REVOKE_TOKEN) == token }) {
                 records += JSONObject().put(REVOKE_TOKEN, token).put(REVOKE_CLIENT_ID, clientId)
-                savePendingRevocations(store, records)
+                if (!savePendingRevocations(store, records)) {
+                    throw java.io.IOException("The pending revocation didn't reach storage")
+                }
             }
         }
     }
 
     private fun removePendingRevocation(store: Store, token: String) {
         synchronized(revocationLock) {
-            savePendingRevocations(store, pendingRevocations(store).filter { it.optString(REVOKE_TOKEN) != token })
+            // A failed write only means the token is revoked again on the next launch.
+            if (!savePendingRevocations(store, pendingRevocations(store).filter { it.optString(REVOKE_TOKEN) != token })) {
+                android.util.Log.w("KindeSDK", "Couldn't clear a sent revocation for ${store.domain}; it will be sent again")
+            }
         }
     }
 

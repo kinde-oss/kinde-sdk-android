@@ -57,12 +57,12 @@ class Store(context: Context, private val key: String) {
     /**
      * Refresh tokens logout still has to revoke (a JSON array), kept until Kinde has
      * answered for each. Written synchronously so the record survives the process.
+     * False when the write didn't reach storage.
      */
-    fun savePendingRevocations(records: String?) {
+    fun savePendingRevocations(records: String?): Boolean =
         authPrefs.edit().apply {
             if (records == null) remove(PENDING_REVOCATION_PREF) else putString(PENDING_REVOCATION_PREF, encryptMsg(records))
         }.commit()
-    }
 
     fun getPendingRevocations(): String? = retrieve(PENDING_REVOCATION_PREF)
 
