@@ -1610,8 +1610,10 @@ class KindeClient private constructor(
 
     private fun removePendingRevocation(store: Store, token: String) {
         synchronized(revocationLock) {
-            // A failed write only means the token is revoked again on the next launch.
-            if (!savePendingRevocations(store, pendingRevocations(store).filter { it.optString(REVOKE_TOKEN) != token })) {
+            // A failed read or write only means the token is revoked again on the next launch.
+            // An unreadable record is kept: it may hold other tokens still waiting.
+            val records = readPendingRevocations(store)
+            if (records == null || !savePendingRevocations(store, records.filter { it.optString(REVOKE_TOKEN) != token })) {
                 android.util.Log.w("KindeSDK", "Couldn't clear a sent revocation for ${store.domain}; it will be sent again")
             }
         }
