@@ -546,11 +546,15 @@ class KindeClient private constructor(
         authorize(type, orgCode, null, params, null, null, null, loginRedirect, scopes, launch)
     }
 
+    /** With [onlyIfRefreshToken], does nothing unless the session still holds that refresh token. */
     internal fun logout(
         logoutRedirect: String? = null,
+        onlyIfRefreshToken: String? = null,
         launch: ((Intent) -> Unit)? = null
     ) {
         synchronized(stateLock) {
+            // Checked together with marking the logout, so a sign-in can't land in between.
+            if (onlyIfRefreshToken != null && state.refreshToken != onlyIfRefreshToken) return
             if (isLoggingOut) {
                 val stale = System.currentTimeMillis() - logoutStartedAt >= logoutResultTimeoutMs
                 if (!stale) return
@@ -1362,7 +1366,9 @@ class KindeClient private constructor(
             // For other errors, only logout if notifyListener is true (manual refresh)
             try {
                 if (isInvalidRefreshToken || notifyListener) {
-                    logout()
+                    // A refresh that fails late must not sign out a session that has
+                    // replaced the one it was sent for.
+                    logout(onlyIfRefreshToken = tokenRequest.refreshToken)
                 }
             } finally {
                 if (grantType == "refresh_token") {
@@ -1621,14 +1627,14 @@ class KindeClient private constructor(
     /**
      * True when [store] holds signing keys this build can read. A cache written by an
      * older minified build may store Key fields under obfuscated names; Gson then reads
-     * them back as nulls, and every token would fail verification. Such a cache is
-     * cleared so the keys are fetched again.
+     * them back as nulls, and every token would fail verification. Such a cache, or one
+     * that can't be decrypted, is cleared so the keys are fetched again.
      */
     @androidx.annotation.VisibleForTesting
     internal fun hasUsableKeys(store: Store): Boolean {
-        val raw = store.getKeys()
-        if (raw.isNullOrEmpty()) return false
         val usable = try {
+            val raw = store.getKeys()
+            if (raw.isNullOrEmpty()) return false
             // Gson ignores Kotlin nullability, so read the fields as nullable.
             val keys: List<au.kinde.sdk.keys.Key?>? = gson.fromJson(raw, Keys::class.java)?.keys
             !keys.isNullOrEmpty() && keys.all { key ->
