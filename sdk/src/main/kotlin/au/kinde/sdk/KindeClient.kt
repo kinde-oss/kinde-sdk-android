@@ -805,7 +805,9 @@ class KindeClient private constructor(
                 is org.json.JSONArray -> (0 until aud.length()).map { aud.optString(it) }
                 else -> emptyList()
             }
-            if (expectedAudience !in audiences) return "access token is not for audience '$expectedAudience'"
+            // Several audiences can be requested as one space-separated value; the token must carry each.
+            val missing = expectedAudience.split(' ').filter { it.isNotBlank() && it !in audiences }
+            if (missing.isNotEmpty()) return "access token is not for audience '${missing.joinToString(" ")}'"
         }
         // A missing, null or non-numeric exp can't prove the token is current.
         val exp = (claims.opt("exp") as? Number)?.toLong()

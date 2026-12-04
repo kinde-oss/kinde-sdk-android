@@ -351,6 +351,16 @@ class KindeClientTest {
     }
 
     @Test
+    fun `with several audiences configured, the token must be for each of them`() {
+        installKindeMetaData(context)
+        val both = "https://api.example.com https://billing.example.com"
+
+        assertNull(problem(accessToken("aud" to org.json.JSONArray(listOf("https://api.example.com", "https://billing.example.com"))), audience = both))
+        assertTrue(problem(accessToken("aud" to org.json.JSONArray(listOf("https://api.example.com"))), audience = both)!!.contains("https://billing.example.com"))
+        assertTrue(problem(accessToken("aud" to "https://api.example.com"), audience = both)!!.contains("audience"))
+    }
+
+    @Test
     fun `clock drift of up to a minute is tolerated`() {
         installKindeMetaData(context)
         val now = System.currentTimeMillis() / 1000
